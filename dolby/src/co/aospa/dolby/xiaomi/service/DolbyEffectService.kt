@@ -131,8 +131,22 @@ class DolbyEffectService : Service() {
                 ATTRIBUTES_MEDIA, mainExecutor, routeListener)
         }.onFailure { Log.w(TAG, "Cannot observe media route changes", it) }
         audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
+        runCatching { audioManager.addOnModeChangedListener(mainExecutor, modeListener) }
         Log.d(TAG, "Dolby effect service created")
     }
+
+    // calls bounce the route to the earpiece/sco and back, that's not the user switching devices
+    @Volatile private var callEndedAt = 0L
+    private var lastMode = AudioManager.MODE_NORMAL
+    private val modeListener = AudioManager.OnModeChangedListener { mode ->
+        if (mode == AudioManager.MODE_NORMAL && lastMode != AudioManager.MODE_NORMAL) {
+            callEndedAt = android.os.SystemClock.elapsedRealtime()
+        }
+        lastMode = mode
+    }
+    private fun callRouteBounce(): Boolean =
+        audioManager.mode != AudioManager.MODE_NORMAL ||
+            android.os.SystemClock.elapsedRealtime() - callEndedAt < CALL_SETTLE_MS
 
     private fun handleDeviceChange() {
         // An unresolved/transient route must not save or restore another device's EQ.
@@ -189,13 +203,29 @@ class DolbyEffectService : Service() {
         }
     }
 
+    // logo already says dolby, so just the profile. device only if its short enough to not eat the holepunch
+    private fun islandLabel(profile: String, device: String): String =
+        if (device.length <= 8) getString(R.string.device_profile_island, profile, device) else profile
+
     private fun showDeviceProfileToast(device: AudioDeviceInfo) {
+        if (callRouteBounce()) return
         val profile = repository.getCurrentProfile().toString()
         val values = resources.getStringArray(R.array.dolby_profile_values)
         val names = resources.getStringArray(R.array.dolby_profile_entries)
         val name = names.getOrNull(values.indexOf(profile)) ?: getString(R.string.dolby_unknown)
-        ToastHelper.showToast(this, getString(R.string.device_profile_restored_toast,
-            deviceStateManager.deviceDisplayName(device), name))
+        val deviceName = deviceStateManager.deviceDisplayName(device)
+        // island's on = pop it on the right, toast only when someone turned the island off
+        val islandOn = android.provider.Settings.Secure.getInt(contentResolver, "island_enabled", 1) != 0
+        if (islandOn) {
+            sendBroadcast(
+                android.content.Intent("org.petalos.action.EXTRA_KEY_FEEDBACK")
+                    .setPackage("com.android.systemui")
+                    .putExtra("action", "DOLBY_PROFILE")
+                    .putExtra("label", islandLabel(name, deviceName)),
+            )
+            return
+        }
+        ToastHelper.showToast(this, getString(R.string.device_profile_restored_toast, deviceName, name))
     }
 
     private fun getCurrentOutputDevice(): AudioDeviceInfo? {
@@ -223,6 +253,7 @@ class DolbyEffectService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        runCatching { audioManager.removeOnModeChangedListener(modeListener) }
         if (isDeviceStateMemoryEnabled) {
             previousActiveDevice?.let { device ->
                 val key = deviceStateManager.deviceKey(device)
@@ -250,6 +281,7 @@ class DolbyEffectService : Service() {
         private const val TAG = "DolbyEffectService"
         private const val MAX_ATTACH_RETRIES = 3
         private const val ATTACH_RETRY_MS = 500L
+        private const val CALL_SETTLE_MS = 5000L
         private const val REAPPLY_MS = 700L
         private const val ROUTE_SETTLE_MS = 500L
 

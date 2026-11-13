@@ -181,4 +181,5 @@
     <string name="app_profile_conflict_summary">⚠ Disabled while per-app profiles are active — they conflict</string>
     <string name="device_state_memory_section_title">Audio Device Memory</string>
     <string name="device_profile_restored_toast">Dolby: %1$s — %2$s profile restored</string>
+    <string name="device_profile_island">%1$s · %2$s</string>
 </resources>
